@@ -1,0 +1,107 @@
+import json
+import os
+import pandas as pd
+import numpy as np
+from tqdm import tqdm
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score
+
+DATA_PATH = r'C:\Users\acer\Downloads'
+train_file_path = os.path.join(DATA_PATH, 'train.jsonl')
+
+def create_features(data):
+    feature_list = []
+    
+    for battle in tqdm(data, desc="Creating features"):
+        features = {}
+        
+        p1_team = battle.get('p1_team_details', [])
+        p2_lead = battle.get('p2_lead_details', {})
+        timeline = battle.get('battle_timeline', [])
+        
+        if p1_team:
+            features['p1_avg_hp'] = np.mean([pokemon.get('base_hp', 0) for pokemon in p1_team])
+            features['p1_avg_speed'] = np.mean([pokemon.get('base_spe', 0) for pokemon in p1_team])
+            features['p1_avg_attack'] = np.mean([pokemon.get('base_atk', 0) for pokemon in p1_team])
+            features['p1_avg_defense'] = np.mean([pokemon.get('base_def', 0) for pokemon in p1_team])
+        
+        if p2_lead:
+            features['p2_lead_hp'] = p2_lead.get('base_hp', 0)
+            features['p2_lead_speed'] = p2_lead.get('base_spe', 0)
+            features['p2_lead_attack'] = p2_lead.get('base_atk', 0)
+        
+        if timeline:
+            last_turn = timeline[-1]
+            
+            features['p1_final_hp'] = last_turn['p1_pokemon_state']['hp_pct']
+            features['p2_final_hp'] = last_turn['p2_pokemon_state']['hp_pct']
+            features['hp_difference'] = features['p1_final_hp'] - features['p2_final_hp']
+            
+            p1_status = last_turn['p1_pokemon_state']['status']
+            p2_status = last_turn['p2_pokemon_state']['status']
+            features['p1_bad_status'] = 1 if p1_status not in ['nostatus', 'noeffect'] else 0
+            features['p2_bad_status'] = 1 if p2_status not in ['nostatus', 'noeffect'] else 0
+            
+            p1_damaging_moves = sum(1 for turn in timeline 
+                                  if turn.get('p1_move_details') and 
+                                  turn['p1_move_details'].get('base_power', 0) > 0)
+            p2_damaging_moves = sum(1 for turn in timeline 
+                                  if turn.get('p2_move_details') and 
+                                  turn['p2_move_details'].get('base_power', 0) > 0)
+            features['move_advantage'] = p1_damaging_moves - p2_damaging_moves
+            
+            p1_alive_turns = sum(1 for turn in timeline if turn['p1_pokemon_state']['hp_pct'] > 0)
+            p2_alive_turns = sum(1 for turn in timeline if turn['p2_pokemon_state']['hp_pct'] > 0)
+            features['survival_advantage'] = p1_alive_turns - p2_alive_turns
+        
+        if 'player_won' in battle:
+            features['player_won'] = int(battle['player_won'])
+            
+        feature_list.append(features)
+    
+    return pd.DataFrame(feature_list).fillna(0)
+
+print("Loading training data...")
+train_data = []
+with open(train_file_path, 'r', encoding='utf-8') as file:
+    for line in file:
+        train_data.append(json.loads(line))
+
+print("Creating features...")
+train_df = create_features(train_data)
+
+feature_columns = []
+for column_name in train_df.columns:
+    if column_name != 'player_won':
+        feature_columns.append(column_name)
+
+X = train_df[feature_columns]
+y = train_df['player_won']
+
+X_train, X_validation, y_train, y_validation = train_test_split(
+    X, y, 
+    test_size=0.2, 
+    random_state=42,
+    stratify=y
+)
+
+print(f"Training set: {X_train.shape[0]} battles")
+print(f"Validation set: {X_validation.shape[0]} battles")
+
+model = RandomForestClassifier(
+    n_estimators=120,
+    max_depth=12,
+    min_samples_split=10,
+    min_samples_leaf=5,
+    random_state=42,
+    n_jobs=-1
+)
+
+print("Training model...")
+model.fit(X_train, y_train)
+
+validation_predictions = model.predict(X_validation)
+validation_accuracy = accuracy_score(y_validation, validation_predictions)
+
+print(f"Validation Accuracy: {validation_accuracy:.4f}")
